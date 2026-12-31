@@ -9,110 +9,68 @@ import { deleteByPropertyPath, getByPropertyPath, setByPropertyPath } from "@are
  *
  * Find property key by alias
  */
-export function findPropKeyByAlias(this_object, alias) {
-  if (!this_object || alias == null) {
-    return undefined;
+
+function toMatcherFromKey(key) {
+  if (typeof key !== "string") { return null; }
+  const trimmed = key.trim();
+  if (!trimmed) { return null; }
+  if (trimmed.startsWith("/") && trimmed.lastIndexOf("/") > 0) {
+    const lastSlash = trimmed.lastIndexOf("/");
+    const source = trimmed.slice(1, lastSlash);
+    const flags = trimmed.slice(lastSlash + 1);
+    try { return new RegExp(source, flags); } catch { return null; }
   }
-
-  const toMatcherFromKey = (key) => {
-    if (typeof key !== "string") {
-      return null;
-    }
-    const trimmed = key.trim();
-    if (!trimmed) {
-      return null;
-    }
-
-    if (trimmed.startsWith("/") && trimmed.lastIndexOf("/") > 0) {
-      const lastSlash = trimmed.lastIndexOf("/");
-      const source = trimmed.slice(1, lastSlash);
-      const flags = trimmed.slice(lastSlash + 1);
-      try {
-        return new RegExp(source, flags);
-      } catch {
-        return null;
-      }
-    }
-
-    if (trimmed.startsWith("^") || trimmed.endsWith("$")) {
-      try {
-        return new RegExp(trimmed);
-      } catch {
-        return null;
-      }
-    }
-
-    return null;
-  };
-
-  const normalizeRegex = (matcher) => {
-    if (!(matcher instanceof RegExp)) {
-      return null;
-    }
-    const flags =
-      matcher.flags.includes("g") || matcher.flags.includes("y")
-        ? matcher.flags.replace(/[gy]/g, "")
-        : matcher.flags;
-    if (flags === matcher.flags) {
-      return matcher;
-    }
-    try {
-      return new RegExp(matcher.source, flags);
-    } catch {
-      return matcher;
-    }
-  };
-
-  if (alias instanceof RegExp) {
-    const matcher = normalizeRegex(alias);
-    for (const k in this_object) {
-      matcher.lastIndex = 0;
-      if (matcher.test(k)) {
-        return k;
-      }
-    }
-    return undefined;
+  if (trimmed.startsWith("^") || trimmed.endsWith("$")) {
+    try { return new RegExp(trimmed); } catch { return null; }
   }
+  return null;
+}
 
-  const aliasString = String(alias);
+function normalizeRegex(matcher) {
+  if (!(matcher instanceof RegExp)) { return null; }
+  const flags = matcher.flags.includes("g") || matcher.flags.includes("y") ? matcher.flags.replace(/[gy]/g, "") : matcher.flags;
+  if (flags === matcher.flags) { return matcher; }
+  try { return new RegExp(matcher.source, flags); } catch { return matcher; }
+}
 
+
+function findKeyByRegExpAlias(this_object, alias) {
+  const matcher = normalizeRegex(alias);
   for (const k in this_object) {
-    if (k === aliasString) {
-      return k;
-    }
+    matcher.lastIndex = 0;
+    if (matcher.test(k)) { return k; }
   }
+  return undefined;
+}
 
+function findKeyByStringMatchers(this_object, aliasString) {
+  for (const k in this_object) { if (k === aliasString) { return k; } }
   for (const k in this_object) {
     const keyMatcher = toMatcherFromKey(k);
-    if (!keyMatcher) {
-      continue;
-    }
+    if (!keyMatcher) { continue; }
     keyMatcher.lastIndex = 0;
-    if (keyMatcher.test(aliasString)) {
-      return k;
-    }
+    if (keyMatcher.test(aliasString)) { return k; }
   }
-
-  const aliasLower = aliasString.toLowerCase();
-  for (const k in this_object) {
-    if (k.toLowerCase() === aliasLower) {
-      return k;
-    }
-  }
-
-  for (const k in this_object) {
-    if (k.startsWith(aliasString)) {
-      return k;
-    }
-  }
-
-  for (const k in this_object) {
-    if (k.includes(aliasString)) {
-      return k;
-    }
-  }
-
   return undefined;
+}
+
+function findKeyByFuzzy(this_object, aliasString) {
+  const aliasLower = aliasString.toLowerCase();
+  for (const k in this_object) { if (k.toLowerCase() === aliasLower) { return k; } }
+  for (const k in this_object) { if (k.startsWith(aliasString)) { return k; } }
+  for (const k in this_object) { if (k.includes(aliasString)) { return k; } }
+  return undefined;
+}
+
+export function findPropKeyByAlias(this_object, alias) {
+  if (!this_object || alias === null || alias === undefined) { return undefined; }
+  if (alias instanceof RegExp) {
+    return findKeyByRegExpAlias(this_object, alias);
+  }
+  const aliasString = String(alias);
+  const matcherResult = findKeyByStringMatchers(this_object, aliasString);
+  if (matcherResult !== undefined) { return matcherResult; }
+  return findKeyByFuzzy(this_object, aliasString);
 }
 /**
  * @prototype {Object}
@@ -222,6 +180,37 @@ export function onPropertyChange(this_object, key, callback) {
   return this_object;
 }
 
+
+function handleFuseMissing(this_object, other) {
+  if (!this_object && !other) { return null; }
+  if (!this_object) { return Array.isArray(other) ? [...other] : { ...other }; }
+  if (!other) { return Array.isArray(this_object) ? [...this_object] : { ...this_object }; }
+  return undefined;
+}
+
+function fuseObjectProperties(this_object, other) {
+  const ret = {};
+  new Set([...Object.keys(this_object), ...Object.keys(other)]).forEach((key) => {
+    if (this_object[key] && this_object[key] instanceof Object && other[key] && other[key] instanceof Object) {
+      ret[key] = fuseObjects(this_object[key], other[key]);
+    } else {
+      if (Object.prototype.hasOwnProperty.call(this_object, key)) { ret[key] = this_object[key]; }
+      if (Object.prototype.hasOwnProperty.call(other, key)) { ret[key] = other[key]; }
+    }
+  });
+  return ret;
+}
+
+function doFuseTwoObjects(this_object, other) {
+  const missingResult = handleFuseMissing(this_object, other);
+  if (missingResult !== undefined) { return missingResult; }
+  if (Array.isArray(this_object) && Array.isArray(other)) { return [...this_object, ...other]; }
+  if (this_object instanceof Object && other instanceof Object) {
+    return fuseObjectProperties(this_object, other);
+  }
+  return null;
+}
+
 /**
  * Fuse two objects together, combining all their properties. If the objects have properties with the same name, the value of the property in the second object is used.
  * If the value of the property in either object is an object itself, the objects are fused again recursively.
@@ -231,52 +220,8 @@ export function onPropertyChange(this_object, key, callback) {
  * @prototype {Object}
  */
 export function fuseObjects(this_object, other, ...others) {
-  const doIt = () => {
-    if (!this_object && !other) {
-      return null;
-    }
-    if (!this_object && Array.isArray(other)) {
-      return [...other];
-    }
-    if (!other && Array.isArray(this_object)) {
-      return [...this_object];
-    }
-    if (!this_object && other) {
-      return { ...other };
-    }
-    if (!other && this_object) {
-      return { ...this_object };
-    }
-    const ret = {};
-    if (Array.isArray(this_object) && Array.isArray(other)) {
-      return [...this_object, ...other];
-    }
-    if (this_object instanceof Object && other instanceof Object) {
-      new Set([...Object.keys(this_object), ...Object.keys(other)]).forEach(
-        (key) => {
-          if (
-            this_object[key] &&
-            this_object[key] instanceof Object &&
-            other[key] &&
-            other[key] instanceof Object
-          ) {
-            ret[key] = fuseObjects(this_object[key], other[key]);
-          } else {
-            if (Object.prototype.hasOwnProperty.call(this_object, key)) {
-              ret[key] = this_object[key];
-            }
-            if (Object.prototype.hasOwnProperty.call(other, key)) {
-              ret[key] = other[key];
-            }
-          }
-        },
-      );
-      return ret;
-    }
-    return null;
-  };
+  const results = doFuseTwoObjects(this_object, other);
 
-  const results = doIt();
   if (!others || !others.length) {
     return results;
   }
@@ -372,7 +317,7 @@ export function sortProperties(this_object, includeConstructorName = false) {
     ArrayBuffer.isView(this_object);
 
   if (isStructuredSequence && isIterable(this_object)) {
-    return mapArrayAsObject(this_object, (includeConstructorName = false));
+    return mapArrayAsObject(this_object, false);
   }
   if (typeof this_object !== "object") {
     throw new Error("invalidObject");
@@ -444,7 +389,38 @@ export function normalizeFilters(filter) {
   throw new Error("unsupportedFilterFormat");
 }
 
+
+function evaluateComparisonOperator(operator, value, expected) {
+  if (["$eq", "==", "===", "="].includes(operator)) { return equals(value, expected); }
+  if (["$ne", "!=", "!==", "<>"].includes(operator)) { return !equals(value, expected); }
+  if (["$gt", ">"].includes(operator)) { return value > expected; }
+  if (["$gte", ">="].includes(operator)) { return value >= expected; }
+  if (["$lt", "<"].includes(operator)) { return value < expected; }
+  if (["$lte", "<="].includes(operator)) { return value <= expected; }
+  return undefined;
+}
+
+function evaluateCollectionOperator(operator, value, expected) {
+  if (["$in", "in"].includes(operator)) { return expected.some((item) => matchesFilterValue(value, item)); }
+  if (["$nin", "nin"].includes(operator)) { return expected.every((item) => !matchesFilterValue(value, item)); }
+  if (["$exists", "exists"].includes(operator)) { return (value !== undefined) === Boolean(expected); }
+  if (["$not", "not"].includes(operator)) { return !matchesFilterValue(value, expected); }
+  return undefined;
+}
+
+function evaluateFilterOperator(operator, value, expected, additionalFileterDriver) {
+  const cmp = evaluateComparisonOperator(operator, value, expected);
+  if (cmp !== undefined) { return cmp; }
+  const col = evaluateCollectionOperator(operator, value, expected);
+  if (col !== undefined) { return col; }
+  if (additionalFileterDriver && typeof additionalFileterDriver === 'function') {
+    const ret = additionalFileterDriver(operator, value, expected);
+    if (ret) { return ret; }
+  }
+  throw new Error(`unsupportedFilterOperator`);
+}
 export function matchesFilterValue(value, condition, additionalFileterDriver) {
+
   if (
     !condition ||
     typeof condition !== "object" ||
@@ -456,56 +432,20 @@ export function matchesFilterValue(value, condition, additionalFileterDriver) {
   }
   return Object.entries(condition).every(([operator, expected]) => {
     operator = operator.toLowerCase();
-    if (["$eq", "==", "===", "="].includes(operator)) {
-      return equals(value, expected);
-    }
-    if (["$ne", "!=", "!==", "<>"].includes(operator)) {
-      return !equals(value, expected);
-    }
-    if (["$gt", ">"].includes(operator)) {
-      return value > expected;
-    }
-    if (["$gte", ">="].includes(operator)) {
-      return value >= expected;
-    }
-    if (["$lt", "<"].includes(operator)) {
-      return value < expected;
-    }
-    if (["$lte", "<="].includes(operator)) {
-      return value <= expected;
-    }
-    if (["$in", "in"].includes(operator)) {
-      return expected.some((item) => matchesFilterValue(value, item));
-    }
-    if (["$nin", "nin"].includes(operator)) {
-      return expected.every((item) => !matchesFilterValue(value, item));
-    }
-    if (["$exists", "exists"].includes(operator)) {
-      return (value !== undefined) === Boolean(expected);
-    }
     if (["$regex", "regex"].includes(operator)) {
       return new RegExp(
         expected,
         condition.$options ?? condition.options ?? "",
       ).test(value ?? "");
     }
-    if (["$not", "not"].includes(operator)) {
-      return !matchesFilterValue(value, expected);
-    }
-    if (additionalFileterDriver && typeof additionalFileterDriver === 'function') {
-      const ret = additionalFileterDriver(operator, value, expected);
-      if(ret) {
-        return ret;
-      }
-    }
-    throw new Error(`unsupportedFilterOperator`);
+    return evaluateFilterOperator(operator, value, expected, additionalFileterDriver);
   });
 }
 
 function readFilterValue(record, path) {
   return path
     .split(".")
-    .reduce((value, part) => (value == null ? undefined : value[part]), record);
+    .reduce((value, part) => (value === null || value === undefined ? undefined : value[part]), record);
 }
 
 export function compareValues(left, right) {
@@ -521,9 +461,19 @@ export function compareValues(left, right) {
   return left < right ? -1 : 1;
 }
 
+function cloneObject(obj) {
+  return (obj.clone ?? null) && typeof obj.clone === 'function' ? obj.clone() : { ...obj };
+}
+
+function cloneArray(arr) {
+  return (arr.clone ?? null) && typeof arr.clone === 'function' ? arr.clone() : [...arr];
+}
+
 export function clone(this_everything){
-  if(clone && 'object' === typeof this_everything) {this_everything = (this_everything.clone??null) && typeof this_everything.clone ==='function'? this_everything.clone():{...this_everything};}
-  else if(clone && Array.isArray(this_everything)) {this_everything = (this_everything.clone??null) && typeof this_everything.clone ==='function'? this_everything.clone():[...this_everything];}
+  if (this_everything && typeof this_everything === 'object') {
+    if (Array.isArray(this_everything)) { return cloneArray(this_everything); }
+    return cloneObject(this_everything);
+  }
   return this_everything;
 }
 
